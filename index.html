@@ -528,14 +528,38 @@ defGen("repeat",{name:"単語の復唱",dom:"話す",slta:[6],type:"say",pool:()
   make(ctx,t,L){ const w=W(t); let sp=yomiOf(w), tg=w.hyoki, ws=[t];
     if(L>=4){ const o=byFresh(ctx,nounsAll().filter(x=>x!==t&&W(x).cat!==w.cat),x=>wRec(ctx,x))[0]; if(o){ sp=`${yomiOf(w)}と${yomiOf(W(o))}`; tg=`${w.hyoki}と${W(o).hyoki}`; ws=[t,o]; } }
     return mk(this.k,L,{id:`gen-repeat-${ws.join("_")}`,prompt:"聞こえた言葉を、そのまま言ってください",speak:sp,target:tg,hints:[{t:"もう一度ゆっくり読み上げます",act:"slow"},{t:"区切って読み上げます",act:"split"},{t:"口の形を見せてください",teacher:true},{t:"文字を添えます",act:"text",text:tg},{t:"一緒に言ってください",act:"speak",say:sp,teacher:true}],words:ws}); }});
-defGen("odd",{name:"仲間はずれ",dom:"話す",slta:[10,15],type:"choice",pool:()=>nounsPic().filter(id=>nounsPic().filter(x=>W(x).cat===W(id).cat).length>=3),min:1,
-  make(ctx,t,L){ const w=W(t); const k=L<=2?2:3; const all=nounsPic();
-    const grp=byFresh(ctx,all.filter(x=>x!==t&&W(x).cat===w.cat&&(L<4||!w.sub||W(x).sub===w.sub)),x=>wRec(ctx,x)); let g2=grp;
-    g2=pickCompat([t],g2,k-1); if(g2.length<k-1) g2=pickCompat([t],byFresh(ctx,all.filter(x=>x!==t&&W(x).cat===w.cat),x=>wRec(ctx,x)),k-1); if(g2.length<k-1) return null;
-    const grpAll=[t].concat(g2); let odd=null; if(L>=4){ odd=pickCompat(grpAll,byFresh(ctx,all.filter(x=>W(x).cat===w.cat&&W(x).sub!==w.sub&&!grpAll.includes(x)),x=>wRec(ctx,x)),1)[0]; }
-    if(!odd) odd=pickCompat(grpAll,byFresh(ctx,all.filter(x=>W(x).cat!==w.cat),x=>wRec(ctx,x)),1)[0]; if(!odd) return null;
+/* 仲間はずれの組。答えが1つに決まる組み合わせだけを、ここに決めておく（words.js の大まかな分類だけでは答えの理由が立たないことがあるため）
+   m=仲間になる語、hard=level4・5で混ぜる「近いけれど仲間ではない語」、k=大きなまとまり（level1〜3は別のまとまりから混ぜる）、ng=紛れるので混ぜないまとまり */
+const ODD_GROUPS=[
+ {n:"果物",k:"食べ物",m:"f01 f02 f03 f04 f07 f08 f09 f10",hard:"f11 f12 f13 f15 f16 f17 f18 f19",ng:"自然"},
+ {n:"野菜",k:"食べ物",m:"f11 f12 f13 f15 f16 f17 f18 f19 f20",hard:"f01 f02 f03 f04 f07 f08 f09",ng:"自然"},
+ {n:"食器",k:"台所",m:"d01 d02 d04 d05 d06",hard:"d11 d13 d14",ng:"家 道具"},
+ {n:"調理器具",k:"台所",m:"d11 d12 d13 d14",hard:"d01 d02 d05 d06",ng:"家 道具"},
+ {n:"服",k:"着る物",m:"c01 c02 c03 c10",hard:"c05 c14 c15 c16",ng:""},
+ {n:"履物",k:"着る物",m:"c05 c14 c15 c16",hard:"c01 c02 c03 c10 c07",ng:""},
+ {n:"文房具",k:"道具",m:"s01 s02 s03 s05 s06",hard:"t01 t02 t03 t04",ng:"家 台所"},
+ {n:"工具",k:"道具",m:"t01 t02 t03 t04",hard:"s01 s02 s03 s06",ng:"家 台所"},
+ {n:"掃除用具",k:"道具",m:"h21 h22 h23",hard:"h24 h25 h26",ng:"家 台所"},
+ {n:"地上を走る乗り物",k:"乗り物",m:"v01 v02 v03 v04 v05 v06 v09 v11",hard:"v07 v08",ng:""},
+ {n:"顔の部分",k:"体",m:"b01 b02 b03 b04",hard:"b05 b06 b08",ng:""},
+ {n:"家具",k:"家",m:"i01 i02 i03 i07",hard:"h15 h27 i08 i09 i10 i11",ng:"道具 台所"},
+ {n:"電気製品",k:"家",m:"h15 h26 h27 i08 i09 i10 i11",hard:"i01 i02 i03 i07",ng:"道具 台所"},
+ {n:"楽器",k:"楽器",m:"e01 e02 e12",hard:"e03 e04 e05",ng:""},
+ {n:"花",k:"自然",m:"n11 n12 n13",hard:"n15 n16",ng:"食べ物"},
+ {n:"空に見えるもの",k:"自然",m:"n05 n06 n07 n08",hard:"n03 n04",ng:"食べ物"},
+ {n:"四本足の動物",k:"動物",m:"a01 a02 a04 a05 a06 a08 a10",hard:"a03 a11 a13 a14 a15",ng:""},
+ {n:"医療で使う物",k:"医療",m:"m01 m02 m03 m07 m08 m09",hard:"h02 h03 h19",ng:"体"}
+].map(g=>Object.assign(g,{m:g.m.split(" "),hard:g.hard.split(" "),ng:g.ng.split(" ").filter(Boolean)}));
+const oddGroupOf=id=>ODD_GROUPS.find(g=>g.m.includes(id));
+function oddPool(g,L){ // その組に混ぜてよい語
+  if(L>=4) return g.hard.filter(hasPic);
+  const a=[]; ODD_GROUPS.forEach(x=>{ if(x.k!==g.k&&!g.ng.includes(x.k)&&!x.ng.includes(g.k)) x.m.forEach(id=>{ if(hasPic(id)) a.push(id); }); }); return a; }
+defGen("odd",{name:"仲間はずれ",dom:"話す",slta:[10,15],type:"choice",pool:()=>nounsPic().filter(id=>oddGroupOf(id)),min:1,
+  make(ctx,t,L){ const g=oddGroupOf(t); if(!g) return null; const k=L<=2?2:3;
+    const g2=pickCompat([t],byFresh(ctx,g.m.filter(x=>x!==t&&hasPic(x)),x=>wRec(ctx,x)),k-1); if(g2.length<k-1) return null;
+    const grpAll=[t].concat(g2); const odd=pickCompat(grpAll,byFresh(ctx,oddPool(g,L),x=>wRec(ctx,x)),1)[0]; if(!odd) return null;
     const o=shuffle(grpAll.concat([odd]));
-    return mk(this.k,L,{id:`gen-odd-${t}-${odd}`,prompt:"仲間ではないものを1つ選んでください",options:o.map(p=>({pic:p})),answer:o.indexOf(odd),target:W(odd).hyoki,hints:[{t:`ほかは「${L>=4&&w.sub?w.sub:w.cat}」の仲間です`},{t:"一つずつ名前を言ってみてください",teacher:true},{t:"選択肢を減らします",act:"reduce"}],words:o}); }});
+    return mk(this.k,L,{id:`gen-odd-${t}-${odd}`,prompt:"仲間ではないものを1つ選んでください",options:o.map(p=>({pic:p})),answer:o.indexOf(odd),target:W(odd).hyoki,note:`ほかは「${g.n}」の仲間`,hints:[{t:`ほかは「${g.n}」の仲間です`},{t:"一つずつ名前を言ってみてください",teacher:true},{t:"選択肢を減らします",act:"reduce"}],words:o}); }});
 function lastMora(id){ const m=moras(k2h(yomiOf(W(id)))); return m[m.length-1]; }
 function firstMora(id){ return moras(k2h(yomiOf(W(id))))[0]; }
 defGen("shiritori",{name:"しりとり",dom:"話す",slta:[10],type:"choice",pool:()=>nounsPic().filter(id=>{ const l=lastMora(id); return l!=="ん"&&l!=="ー"&&nounsPic().some(x=>x!==id&&firstMora(x)===l); }),
@@ -1779,7 +1803,7 @@ function ppGuide(p,set){
     <tr><td>5</td><td>遅延完全正答（時間はかかったが正しい）</td><td>2</td><td>関連反応（意味の近い言葉など）</td></tr>
     <tr><td>4</td><td>不完全正答（一部が違う・言い誤りがある）</td><td>1</td><td>誤答・反応なし</td></tr></table>
    <p>段階6・5を正答として数えます。記録欄の「ヒント（　）番目」には、何番目のヒントで答えられたかを書きます（ヒントなしは0）。丸を付ける課題・番号を書く課題は、正答に〇、誤答に／を付けてください。結果はアプリの「記録と推移」に入れておくと、次の level の目安になります。</p>
-   <p>読み上げる文は、最後の「解答・読み上げリスト」にだけ載せています。課題用紙には載せていません。呼称の用紙の右端の「ご家族用ヒント欄」は、最初は点線で折って隠しておいてください。</p>
+   <p>読み上げる言葉は、課題用紙の右端の「ST用」の欄と、最後の「解答・読み上げリスト」に載せています。右端に「ST用」や「ご家族用ヒント」の欄がある用紙は、ご本人に渡す前に点線で折って隠してください。</p>
    <h2>ご家族の方へ</h2>
    <p>この用紙は、言語聴覚士が検査の成績に合わせて選んだ練習問題です。1日に1〜2枚を目安に、疲れない範囲で行ってください。答えがすぐに出なくても急かさず、少し待ってから、ヒントを①から順に伝えてください。間違えても指摘しすぎず、正しい答えを伝えて次に進んでかまいません。解答・読み上げリストは、ご本人に渡す前に外しておいてください。終わった用紙は、次の訓練のときにお持ちください。</p>
   </div>${ppFoot()}</div>`;
@@ -1803,7 +1827,7 @@ function fitSheets(){ const set=PRINT.set; if(!set) return; const SLACK=12; // �
   const g=$("#ppw .pp-guide .pp-body"); if(g&&overBody(g)) console.warn("PRINT-OVERFLOW ガイド"); }
 function buildAnswers(){ const box=$("#ppAns"); if(!box) return; box.innerHTML=""; let body=null;
   const newPage=()=>{ const d=document.createElement("div"); d.className="pp-sheet pp-ansp";
-    d.innerHTML=ppHead("解答・読み上げリスト（ST用）","この用紙はご本人に渡さないでください",true)+`<div class="pp-ask" style="font-size:11pt;font-weight:400">読み上げる文はここにだけ載せています。「読み上げ」の文を、ふつうの速さで1回読んでください。聞き返されたら、もう一度読んでかまいません。</div><div class="pp-body pa"></div>`+ppFoot();
+    d.innerHTML=ppHead("解答・読み上げリスト（ST用）","この用紙はご本人に渡さないでください",true)+`<div class="pp-ask" style="font-size:11pt;font-weight:400">「読み上げ」の言葉は、課題用紙の右端の「ST用」の欄と同じです。ふつうの速さで1回読んでください。聞き返されたら、もう一度読んでかまいません。</div><div class="pp-body pa"></div>`+ppFoot();
     box.appendChild(d); body=d.querySelector(".pp-body"); };
   newPage();
   for(const u of answerUnits(PRINT.set)){ const t=document.createElement("div"); t.innerHTML=u; const node=t.firstElementChild; body.appendChild(node);
@@ -1966,6 +1990,7 @@ function selftest(){
     if((it.type==="say"||it.type==="write")&&!it.target) errs.push(it.id+" target");
     if(/[0-9]/.test(it.speak||"")&&it.type!=="input") errs.push(it.id+" 読み上げに数字"); }); } }
   ok(`アプリが作る問題の形（${made}問）`,!errs.length,errs.slice(0,8).join(" ／ "));
+  { const bad=[]; let c=0; const x=newPatient("T-ODD"); for(let L=1;L<=5;L++) for(const t of GEN.odd.pool()) for(let i=0;i<5;i++){ const it=GEN.odd.make({p:x,sess:new Set()},t,L); if(!it){ bad.push(t+" L"+L+" 作れない"); continue; } c++; const ids=it.options.map(o=>o.pic), od=ids[it.answer], rest=ids.filter(y=>y!==od), g=oddGroupOf(rest[0]); if(ids.length!==(L<=2?3:4)||!rest.every(y=>g.m.includes(y))||g.m.includes(od)||(L>=4&&!g.hard.includes(od))) bad.push(it.id+" L"+L); } ok("仲間はずれ：ほかは全部同じ仲間で、答えが1つに決まる（"+c+"問）",!bad.length&&c>500,bad.slice(0,5).join(" ")); }
   // 4b. 一緒に出さない組（同じ読み・正解が2つ・似た絵）が選択肢に並ばない：全部の語×全 level で直接作って調べる
   { const bad=[]; let cnt=0; const cx={p:newPatient("T-003"),sess:new Set()};
     for(const g of Object.values(GEN)){ if(!SKILLS[g.name]||g.kana||g.calc||g.nopool) continue; for(const t0 of g.pool()) for(let L=1;L<=5;L++){ let it=null; try{ it=g.make(cx,t0,L); }catch(e){ bad.push(g.k+" "+t0+" エラー "+e.message); }
